@@ -140,7 +140,10 @@ public static class MergedCards
         {
             Card = second,
             Player = firstPlayData.Player,
-            Target = firstPlayData.Target,
+            // Цель нужна только второй карте с одиночным выбором врага. Для AllEnemies
+            // (например, «Раскат грома») цель обязана быть null: иначе AttackCommand
+            // не заполняет список целей и весь PlayCardAction падает с "No targets set".
+            Target = second.TargetType == TargetType.AnyEnemy ? firstPlayData.Target : null,
             ResultPile = firstPlayData.ResultPile,
             Resources = firstPlayData.Resources,
             IsAutoPlay = firstPlayData.IsAutoPlay,
@@ -159,8 +162,10 @@ public static class MergedCards
             Parts[clone] = null; // обратная совместимость со старыми сейвами
             return;
         }
-        var secondClone = second.CreateClone();
-        Parts[clone] = secondClone;
+        // После загрузки вложенная карта ещё не привязана к владельцу. Обычный CreateClone
+        // обращается к её Owner и роняет PopulateCombatState перед боем. Клонируем сразу
+        // для владельца итоговой карты — так же игра создаёт обычные боевые копии.
+        Parts[clone] = clone.Owner != null ? second.CreateCloneForPlayer(clone.Owner) : second.CreateClone();
     }
 
     // Объединяем уже полностью отформатированные строки. Патч Description здесь не подходит:

@@ -7,15 +7,25 @@ using MegaCrit.Sts2.Core.Runs;
 
 namespace KolyaMod;
 
-// Акты 1–3 ванильные; дальше сила врагов растёт с ускорением (степень 1,5): акт 4 ×1,15, 5 ×1,42,
-// 6 ×1,75, 7 ×2,13, 8 ×2,56, 9 ×3,04, 10 ×4,0. 0.3.21: Top 3→4 — игроки прокачались слишком сильно,
-// ванильные монстры поздних актов не представляли угрозы (крипы умирали от Злого рока раньше хода).
+// Акты 1–6 сохраняют прежний плавный рост. Акты 7–10 — отдельная «адская» фаза:
+// HP: ×2,75 / ×4 / ×5,75 / ×8; урон: ×2,25 / ×3 / ×3,75 / ×5.
+// HP растёт быстрее урона, чтобы поздние бои были напряжёнными, а не заканчивались мгновенной смертью.
 public static class EnemyScaling
 {
     public const decimal Top = 4m;
+    static readonly decimal[] LateHp = { 2.75m, 4m, 5.75m, 8m };
+    static readonly decimal[] LateDamage = { 2.25m, 3m, 3.75m, 5m };
 
     public static decimal Multiplier(int actIndex) =>
         1m + (Top - 1m) * Square(System.Math.Clamp(actIndex - 2, 0, MoreActs.TotalActs - 3) / (decimal)(MoreActs.TotalActs - 3));
+
+    public static decimal HpMultiplier(int actIndex) => actIndex >= 6 && actIndex <= 9
+        ? LateHp[actIndex - 6]
+        : Multiplier(actIndex);
+
+    public static decimal DamageMultiplier(int actIndex) => actIndex >= 6 && actIndex <= 9
+        ? LateDamage[actIndex - 6]
+        : Multiplier(actIndex);
 
     // показатель 1,5: между ровным ростом и квадратом — начало не скучное, конец круче
     static decimal Square(decimal x) => (decimal)System.Math.Pow((double)x, 1.5);
@@ -26,7 +36,7 @@ public static class EnemyHpScaling
 {
     static void Postfix(Creature __instance, int actIndex)
     {
-        var mult = EnemyScaling.Multiplier(actIndex);
+        var mult = EnemyScaling.HpMultiplier(actIndex);
         if (mult == 1m) return;
         __instance.SetMaxHpInternal(decimal.Round(__instance.MaxHp * mult));
         __instance.SetCurrentHpInternal(__instance.MaxHp);
@@ -39,7 +49,7 @@ public static class EnemyDamageScaling
     static void Postfix(ref decimal __result, IRunState runState, Creature? dealer)
     {
         if (dealer == null || !dealer.IsMonster) return;
-        __result = decimal.Floor(__result * EnemyScaling.Multiplier(runState.CurrentActIndex));
+        __result = decimal.Floor(__result * EnemyScaling.DamageMultiplier(runState.CurrentActIndex));
     }
 }
 

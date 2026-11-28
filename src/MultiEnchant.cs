@@ -49,7 +49,13 @@ public sealed class KolyaMultiEnchantment : EnchantmentModel
 
     public override async Task OnPlay(PlayerChoiceContext choiceContext, CardPlay? cardPlay)
     {
-        foreach (var c in Children.ToList()) await c.OnPlay(choiceContext, cardPlay);
+        foreach (var c in Children.ToList())
+        {
+            // Inky требует выбранного врага. На карте без цели его эффект пропускаем,
+            // иначе NullReferenceException прерывает весь розыгрыш составной карты.
+            if (c is MegaCrit.Sts2.Core.Models.Enchantments.Inky && cardPlay?.Target == null) continue;
+            await c.OnPlay(choiceContext, cardPlay);
+        }
     }
 
     public override decimal EnchantDamageAdditive(decimal originalDamage, ValueProp props) =>

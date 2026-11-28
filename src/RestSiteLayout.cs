@@ -2,45 +2,95 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 
 namespace KolyaMod;
 
-// Ванильный список костра рассчитан на четыре действия. С модулем их больше,
-// поэтому компактно масштабируем весь блок вместе с областями нажатия.
+// Ванильные действия остаются в исходном ряду. Дополнительные действия мода
+// переносятся в отдельный штатный HBoxContainer ниже, поэтому область нажатия
+// совпадает с кнопками, а «Тренировка» и «Высиживание яйца» не ломают раскладку.
 [HarmonyPatch(typeof(NRestSiteRoom), "UpdateRestSiteOptions")]
 public static class RestSiteLayout
 {
-    sealed class OriginalLayout
-    {
-        public Vector2 Position;
-        public Vector2 Scale;
-    }
+    const string RowName = "KolyaExtraOptions";
+    const float DescriptionOffset = 180f;
+    sealed class DescriptionState { public float OriginalY; }
+    static readonly ConditionalWeakTable<NRestSiteRoom, DescriptionState> OriginalDescriptionY = new();
 
-    static readonly ConditionalWeakTable<Control, OriginalLayout> Original = new();
+    static void MoveDescription(NRestSiteRoom room)
+    {
+        var field = AccessTools.Field(typeof(NRestSiteRoom), "_originalDescriptionYPos");
+        var state = OriginalDescriptionY.GetOrCreateValue(room);
+        if (state.OriginalY == 0) state.OriginalY = (float)field.GetValue(room)!;
+        float moved = state.OriginalY + DescriptionOffset;
+        field.SetValue(room, moved);
+        if (AccessTools.PropertyGetter(typeof(NRestSiteRoom), "Description").Invoke(room, null) is Control description)
+            description.Position = new Vector2(description.Position.X, moved);
+    }
 
     static void Postfix(NRestSiteRoom __instance)
     {
         var container = AccessTools.Field(typeof(NRestSiteRoom), "_choicesContainer").GetValue(__instance) as Control;
         if (container == null) return;
-        int count = container.GetChildren().OfType<NRestSiteButton>().Count();
-        var original = Original.GetOrCreateValue(container);
-        if (original.Scale == default)
+        var parent = container.GetParent();
+        var row = parent.GetNodeOrNull<HBoxContainer>(RowName);
+        if (row == null)
         {
-            original.Position = container.Position;
-            original.Scale = container.Scale;
+            row = new HBoxContainer { Name = RowName, Alignment = BoxContainer.AlignmentMode.Center };
+            row.AddThemeConstantOverride("separation", 24);
+            parent.AddChild(row);
         }
 
-        if (count <= 5)
+        foreach (var button in container.GetChildren().OfType<NRestSiteButton>().ToList())
         {
-            container.Position = original.Position;
-            container.Scale = original.Scale;
-            return;
+            if (button.Option is CostDownRestSiteOption or FuseRestSiteOption or MergeRestSiteOption or TradeRestSiteOption)
+                button.Reparent(row);
         }
 
-        float factor = count >= 8 ? 0.68f : 0.78f;
-        container.Scale = original.Scale * factor;
-        container.Position = original.Position + new Vector2(0, count >= 8 ? -95 : -55);
+        // Возвращаем кнопки при повторном построении списка, не дублируя их.
+        foreach (var button in row.GetChildren().OfType<NRestSiteButton>().ToList())
+        {
+            if (button.Option is not (CostDownRestSiteOption or FuseRestSiteOption or MergeRestSiteOption or TradeRestSiteOption))
+                button.Reparent(container);
+        }
+
+        row.Visible = row.GetChildCount() > 0;
+        foreach (var button in row.GetChildren().OfType<NRestSiteButton>())
+        {
+            AccessTools.Field(typeof(NRestSiteButton), "_isUnclickable").SetValue(button, !button.Option.IsEnabled);
+            button.MouseFilter = Control.MouseFilterEnum.Stop;
+            button.FocusMode = Control.FocusModeEnum.All;
+        }
+        row.Position = container.Position + new Vector2(0, Mathf.Max(container.Size.Y, 105f) + 16f);
+        row.CallDeferred(nameof(Control.SetPosition), container.Position + new Vector2(0, Mathf.Max(container.Size.Y, 105f) + 16f));
+        MoveDescription(__instance);
+    }
+
+    // Игра анимирует описание к сохранённой исходной высоте; меняем и её тоже.
+    [HarmonyPatch(typeof(NRestSiteRoom), "AnimateDescriptionUp")]
+    public static class AnimateExtraDescription
+    {
+        static void Prefix(NRestSiteRoom __instance) => MoveDescription(__instance);
+    }
+
+    // EnableOptions/DisableOptions в игре обходят только старый контейнер. Без этого
+    // перенесённые кнопки видны, но _isUnclickable не даёт им получать наведение/выбор.
+    [HarmonyPatch(typeof(NRestSiteRoom), "EnableOptions")]
+    public static class EnableExtraOptions
+    {
+        static void Postfix(NRestSiteRoom __instance)
+        {
+            var container = AccessTools.Field(typeof(NRestSiteRoom), "_choicesContainer").GetValue(__instance) as Control;
+            var row = container?.GetParent().GetNodeOrNull<HBoxContainer>(RowName);
+            if (row == null) return;
+            foreach (var button in row.GetChildren().OfType<NRestSiteButton>())
+            {
+                AccessTools.Field(typeof(NRestSiteButton), "_isUnclickable").SetValue(button, false);
+                button.MouseFilter = Control.MouseFilterEnum.Stop;
+                button.FocusMode = Control.FocusModeEnum.All;
+            }
+        }
     }
 }

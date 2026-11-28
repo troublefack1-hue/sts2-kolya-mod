@@ -38,8 +38,13 @@ public static class RelicUpgrade
     {
         var box = Levels.GetOrCreateValue(relic);
         foreach (var kv in relic.DynamicVars)
+        {
+            // Маятник: растёт только количество карт. Увеличение Turns делало бы период
+            // срабатывания длиннее (2 карты каждые 4 хода вместо 2 карт каждые 3 хода).
+            if (relic.Id.Entry == "PENDULUM" && kv.Key == "Turns") continue;
             for (int i = 0; i < times; i++)
                 kv.Value.UpgradeValueBy(Amount);
+        }
         box.Value += times;
         // Flash трогает UI: при загрузке/валидации сейва в главном меню реликвии без сцены —
         // будет NullReferenceException, поэтому моргаем только в бою (по умолчанию).

@@ -87,10 +87,11 @@ public static class Mutations
 
     public static int CountFor(int actIndex, RoomType room)
     {
-        // боссы мутируют только с 4-го акта; остальные — с 1-го
+        // Адская фаза: с 7-го акта обычные враги и элита получают 4 мутации, на 10-м — 5.
+        // Боссы: 3 мутации с 7-го акта и 4 на 10-м; до 4-го акта боссы не мутируют.
         if (room == RoomType.Boss)
-            return actIndex < 3 ? 0 : actIndex < 6 ? 1 : actIndex < 9 ? 2 : 3;
-        return actIndex < 3 ? 1 : actIndex < 6 ? 2 : actIndex < 9 ? 3 : 4;
+            return actIndex < 3 ? 0 : actIndex < 6 ? 1 : actIndex < 9 ? 3 : 4;
+        return actIndex < 3 ? 1 : actIndex < 6 ? 2 : 4 + (actIndex >= 9 ? 1 : 0);
     }
 
     static void Postfix(IRunState runState, ICombatState? combatState, ref Task __result)
