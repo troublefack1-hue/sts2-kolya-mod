@@ -64,7 +64,6 @@ public static class RestSiteLayout
             button.FocusMode = Control.FocusModeEnum.All;
         }
         row.Position = container.Position + new Vector2(0, Mathf.Max(container.Size.Y, 105f) + 16f);
-        row.CallDeferred(nameof(Control.SetPosition), container.Position + new Vector2(0, Mathf.Max(container.Size.Y, 105f) + 16f));
         MoveDescription(__instance);
     }
 
