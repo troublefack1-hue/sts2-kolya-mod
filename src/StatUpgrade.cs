@@ -75,14 +75,14 @@ public static class StatUpgrade
         // Коля: «каждый из параметров после слияния будет улучшаться отдельно»
         if (MergedCards.Is(card))
         {
-            // Вторая половина — полноценная сохранённая карта: её собственные уровни и
-            // ванильные прибавки растут отдельно от основы. Вложенные слияния обрабатываются
-            // этим же патчем рекурсивно по конечной цепочке.
-            var second = MergedCards.Second(card);
-            if (second != null && second.IsUpgradable)
+            // Каждая дополнительная часть — полноценная сохранённая карта: её собственные
+            // уровни и ванильные прибавки растут отдельно от основы. Плоский список также
+            // поддерживает повторные слияния без вложенных связей.
+            foreach (var part in MergedCards.PartsOf(card))
             {
-                second.UpgradeInternal();
-                second.FinalizeUpgradeInternal();
+                if (!part.IsUpgradable) continue;
+                part.UpgradeInternal();
+                part.FinalizeUpgradeInternal();
             }
             if (card.CurrentUpgradeLevel % 2 != 0) return;
             foreach (var kv in card.DynamicVars)

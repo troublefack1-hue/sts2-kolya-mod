@@ -1,29 +1,31 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.CardSelection;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.RestSite;
+using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Localization;
-using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
-using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves.Runs;
 
 namespace KolyaMod;
 
-// «Слияние разных карт» у костра: итогом остаётся первая карта, но при розыгрыше она
-// последовательно выполняет собственный эффект и эффект сохранённой второй карты. Поэтому
-// «3 урона 3 раза» остаётся именно тремя атаками, а не превращается в одну атаку на 9.
+// «Слияние разных карт»: первая карта остаётся видимой оболочкой, а остальные оригинальные
+// модели хранятся плоским списком и последовательно выполняют собственные эффекты.
 // Цена = ценаА + ценаБ + 1; X-карты исключены. Зачарования объединяются через MultiEnchant.
 public sealed class MergeRestSiteOption : RestSiteOption
 {
@@ -31,7 +33,7 @@ public sealed class MergeRestSiteOption : RestSiteOption
 
     public override string OptionId => Id;
 
-    public override IEnumerable<string> AssetPaths => System.Array.Empty<string>();
+    public override IEnumerable<string> AssetPaths => Array.Empty<string>();
 
     public override LocString Description => new("rest_site_ui",
         "OPTION_" + Id + (IsEnabled ? ".description" : ".descriptionDisabled"));
@@ -65,41 +67,58 @@ public sealed class MergeRestSiteOption : RestSiteOption
         await CardPileCmd.RemoveFromDeck(second);
         MergedCards.Mark(first, second);
         _used = true;
-        Log.Info($"[kolya_mod] слияние разных: {first.Id} затем {second.Id}, цена {first.EnergyCost.Canonical}, зачарования: {string.Join(", ", MultiEnchant.All(first).Select(e => $"{e.Id.Entry} {e.Amount}"))}");
+        Log.Info($"[kolya_mod] слияние разных: {first.Id}, дополнительных частей: {MergedCards.PartsOf(first).Count}, цена {first.EnergyCost.Canonical}");
         return true;
     }
 }
 
-// Связь «основа → вторая карта» живёт и в боевых копиях, и в сохранении. Вторая карта
-// удалена из колоды, но её модель сохраняется целиком как вложенный SerializableCard.
 public static class MergedCards
 {
     public const string SaveKey = "KolyaMerged";
-    static readonly Dictionary<CardModel, CardModel?> Parts = new();
-    static readonly Dictionary<CardModel, MegaCrit.Sts2.Core.Entities.Cards.CardPlay> PlayData = new();
+    static readonly Dictionary<CardModel, List<CardModel>> Parts = new();
+    static readonly MethodInfo GeneratePlayCountMethod = AccessTools.Method(typeof(CardModel), "GeneratePlayCount");
+    static readonly PropertyInfo CurrentTargetProperty = AccessTools.Property(typeof(CardModel), nameof(CardModel.CurrentTarget));
+    static readonly PropertyInfo CurrentPlayIndexProperty = AccessTools.Property(typeof(CardModel), nameof(CardModel.CurrentPlayIndex));
+    static readonly PropertyInfo NetIdProperty = AccessTools.Property(
+        typeof(MegaCrit.Sts2.Core.Context.LocalContext), "NetId");
 
     public static bool Is(CardModel card) => Parts.ContainsKey(card);
-    public static CardModel? Second(CardModel card) => Parts.TryGetValue(card, out var second) ? second : null;
+    public static IReadOnlyList<CardModel> PartsOf(CardModel card) =>
+        Parts.TryGetValue(card, out var parts) ? parts : Array.Empty<CardModel>();
 
     public static void Mark(CardModel first, CardModel second)
     {
-        // У обеих выбранных карт уже один и тот же владелец. Owner нельзя назначать
-        // повторно: игра выбрасывает "Card ... already has an owner".
-        Parts[first] = second;
+        if (!Parts.TryGetValue(first, out var existing)) Parts[first] = existing = new List<CardModel>();
+        existing.AddRange(DetachFlat(second));
     }
 
-    // OnPlay и TargetType переопределяются картами, поэтому патчим реальные переопределения,
-    // а не только базовый CardModel (его виртуальные вызовы обходят базовое тело).
+    // Возвращает саму карту и все её прежние дополнительные части одним плоским списком.
+    // Связи внутри поглощаемой карты удаляются, чтобы сохранение не становилось вложенным.
+    static List<CardModel> DetachFlat(CardModel root)
+    {
+        var result = new List<CardModel>();
+        var visited = new HashSet<CardModel>(ReferenceEqualityComparer.Instance);
+        AddFlat(root);
+        return result;
+
+        void AddFlat(CardModel card)
+        {
+            if (!visited.Add(card)) return;
+            result.Add(card);
+            if (!Parts.Remove(card, out var children)) return;
+            foreach (var child in children) AddFlat(child);
+        }
+    }
+
+    // TargetType переопределяется картами, поэтому патчим реальные переопределения.
+    // Обычные карты выходят из postfix после одной проверки словаря.
     public static void PatchCardPlays(Harmony harmony)
     {
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
-            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public |
+            BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         foreach (var type in AccessTools.GetTypesFromAssembly(typeof(CardModel).Assembly))
         {
             if (!typeof(CardModel).IsAssignableFrom(type)) continue;
-            var onPlay = type.GetMethod("OnPlay", flags);
-            if (onPlay != null && !onPlay.IsAbstract)
-                harmony.Patch(onPlay, prefix: new HarmonyMethod(typeof(MergedCards), nameof(CapturePlay)));
             var targetGetter = type.GetProperty("TargetType", flags)?.GetGetMethod(true);
             if (targetGetter != null && !targetGetter.IsAbstract)
                 harmony.Patch(targetGetter, postfix: new HarmonyMethod(typeof(MergedCards), nameof(AfterTargetType)));
@@ -108,76 +127,165 @@ public static class MergedCards
 
     static void AfterTargetType(CardModel __instance, ref TargetType __result)
     {
-        var second = Second(__instance);
-        // Если хотя бы одна часть требует выбора врага, итоговая карта тоже его запрашивает.
-        // Эффекты на себя выбранную цель игнорируют, атакующая часть получает её в CardPlay.
-        if (second?.TargetType == TargetType.AnyEnemy) __result = TargetType.AnyEnemy;
+        if (!Parts.TryGetValue(__instance, out var parts)) return;
+        if (parts.Any(part => (part.TargetType == TargetType.AnyEnemy || part.TargetType == TargetType.RandomEnemy))) __result = TargetType.AnyEnemy;
     }
-
-    static void CapturePlay(CardModel __instance, MegaCrit.Sts2.Core.Entities.Cards.CardPlay cardPlay) =>
-        PlayData[__instance] = cardPlay;
 
     [HarmonyPatch(typeof(CardModel), nameof(CardModel.OnPlayWrapper))]
     static class FinishPlay
     {
         static void Postfix(CardModel __instance, ref Task __result,
-            MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext choiceContext)
+            PlayerChoiceContext choiceContext, Creature target, bool isAutoPlay, ResourceInfo resources)
         {
-            var second = Second(__instance);
-            if (second == null || !PlayData.Remove(__instance, out var firstPlayData)) return;
-            // Сначала игра полностью завершает первую карту и убирает её в ResultPile.
-            // Только затем выполняем дополнительный эффект, не блокируя визуальную очередь.
-            __result = PlaySecond(__result, second, choiceContext, firstPlayData);
+            if (!Parts.TryGetValue(__instance, out var parts) || parts.Count == 0) return;
+            __result = PlayParts(__result, __instance, parts.ToList(), choiceContext, target, isAutoPlay, resources);
         }
     }
 
-    static async Task PlaySecond(Task firstPlay, CardModel second,
-        MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext choiceContext,
-        MegaCrit.Sts2.Core.Entities.Cards.CardPlay firstPlayData)
+    [HarmonyPatch(typeof(CardModel), nameof(CardModel.CombatState), MethodType.Getter)]
+    static class HiddenPartCombatState
+    {
+        static void Postfix(CardModel __instance, ref ICombatState? __result)
+        {
+            if (__result != null) return;
+            foreach (var kv in Parts)
+            {
+                if (!kv.Value.Contains(__instance)) continue;
+                __result = kv.Key.CombatState;
+                return;
+            }
+        }
+    }
+
+    static async Task PlayParts(Task firstPlay, CardModel shell, List<CardModel> parts,
+        PlayerChoiceContext choiceContext, Creature target, bool isAutoPlay, ResourceInfo resources)
     {
         await firstPlay;
-        var secondPlay = new MegaCrit.Sts2.Core.Entities.Cards.CardPlay
+        var combat = shell.CombatState;
+        var owner = shell.Owner;
+        if (combat == null || owner == null || CombatManager.Instance.IsOverOrEnding) return;
+
+        // Дополнительные части остаются внутри того же PlayCardAction, но имеют отдельную
+        // область эффекта, чтобы игра корректно ждала завершения их команд и визуальной очереди.
+        var effectCombatId = CombatManager.Instance.BeginCardOrPotionEffect(owner);
+        try
         {
-            Card = second,
-            Player = firstPlayData.Player,
-            // Цель нужна только второй карте с одиночным выбором врага. Для AllEnemies
-            // (например, «Раскат грома») цель обязана быть null: иначе AttackCommand
-            // не заполняет список целей и весь PlayCardAction падает с "No targets set".
-            Target = second.TargetType == TargetType.AnyEnemy ? firstPlayData.Target : null,
-            ResultPile = firstPlayData.ResultPile,
-            Resources = firstPlayData.Resources,
-            IsAutoPlay = firstPlayData.IsAutoPlay,
-            PlayIndex = firstPlayData.PlayIndex,
-            PlayCount = firstPlayData.PlayCount,
-        };
-        var onPlay = AccessTools.Method(second.GetType(), "OnPlay");
-        await (Task)onPlay.Invoke(second, new object[] { choiceContext, secondPlay })!;
+            foreach (var part in parts)
+            {
+                if (CombatManager.Instance.IsOverOrEnding || owner.Creature.IsDead) break;
+                await PlayPart(shell, part, combat, choiceContext, target, isAutoPlay, resources, effectCombatId);
+            }
+        }
+        finally
+        {
+            await CombatManager.Instance.EndCardOrPotionEffect(effectCombatId, owner);
+        }
+    }
+
+    static async Task PlayPart(CardModel shell, CardModel part, ICombatState combat,
+        PlayerChoiceContext choiceContext, Creature target, bool isAutoPlay,
+        ResourceInfo resources, CombatId? effectCombatId)
+    {
+        // RandomEnemy сам выбирает цели внутри команды; выбранная для оболочки цель нужна
+        // только картам AnyEnemy. Состояние боя скрытая часть получает от оболочки патчем выше.
+        var partTarget = part.TargetType == TargetType.AnyEnemy ? target : null;
+        CurrentTargetProperty.SetValue(part, partTarget);
+        int playCount = await (Task<int>)GeneratePlayCountMethod.Invoke(part,
+            new object[] { combat, partTarget! })!;
+        var resultPile = shell.Pile?.Type ?? PileType.Discard;
+        Log.Info($"[kolya_mod] часть составной карты: {shell.Id} + {part.Id}; " +
+            $"параметры части: {string.Join(", ", part.DynamicVars.Select(kv => $"{kv.Key}={kv.Value.BaseValue}"))}; " +
+            $"цель: {partTarget?.ToString() ?? "авто/нет"}, повторов розыгрыша: {playCount}");
+
+        try
+        {
+            for (int i = 0; i < playCount; i++)
+            {
+                if (CombatManager.Instance.IsOverOrEnding || part.Owner.Creature.IsDead) break;
+                CurrentPlayIndexProperty.SetValue(part, i);
+                var cardPlay = new CardPlay
+                {
+                    Card = part,
+                    Player = part.Owner,
+                    Target = partTarget,
+                    ResultPile = resultPile,
+                    Resources = resources,
+                    IsAutoPlay = isAutoPlay,
+                    PlayIndex = i,
+                    PlayCount = playCount,
+                };
+
+                await Hook.BeforeCardPlayed(combat, cardPlay);
+                if (CombatManager.Instance.IsCurrentLiveCombat(effectCombatId))
+                    CombatManager.Instance.History.CardPlayStarted(combat, cardPlay);
+
+                // NetId оболочки уже участвует в текущем сетевом PlayCardAction и одинаков
+                // у всех клиентов. Скрытая часть не регистрируется в стопках и своего NetId
+                // может не иметь, поэтому ветка создаётся от сетевого идентификатора оболочки.
+                var shellNetId = (ulong?)NetIdProperty.GetValue(shell);
+                if (!shellNetId.HasValue) throw new InvalidOperationException(
+                    $"У составной карты {shell.Id} отсутствует NetId во время розыгрыша.");
+                var branch = new BranchingPlayerChoiceContext(shell, shellNetId.Value,
+                    GameActionType.Combat, choiceContext);
+                branch.PushModel(part);
+                var onPlay = AccessTools.Method(part.GetType(), "OnPlay");
+                var playTask = (Task)onPlay.Invoke(part, new object[] { branch, cardPlay })!;
+                await branch.AssignTaskAndWaitForPauseOrCompletion(playTask);
+                if (part.Owner.Creature.IsDead) break;
+                part.InvokeExecutionFinished();
+
+                if (part.Enchantment != null)
+                {
+                    await part.Enchantment.OnPlay(choiceContext, cardPlay);
+                    if (part.Owner.Creature.IsDead) break;
+                    part.Enchantment.InvokeExecutionFinished();
+                }
+
+                if (part.Affliction != null)
+                {
+                    var affliction = part.Affliction;
+                    await affliction.OnPlay(choiceContext, partTarget);
+                    if (part.Owner.Creature.IsDead) break;
+                    affliction.InvokeExecutionFinished();
+                }
+
+                if (CombatManager.Instance.IsCurrentLiveCombat(effectCombatId))
+                    CombatManager.Instance.History.CardPlayFinished(combat, cardPlay);
+                if (CombatManager.Instance.IsInProgress)
+                    await Hook.AfterCardPlayed(combat, choiceContext, cardPlay);
+            }
+        }
+        finally
+        {
+            CurrentTargetProperty.SetValue(part, null);
+            CurrentPlayIndexProperty.SetValue(part, 0);
+        }
     }
 
     static void CloneParts(CardModel original, CardModel clone)
     {
-        if (!Parts.TryGetValue(original, out var second)) return;
-        if (second == null)
+        if (!Parts.TryGetValue(original, out var parts)) return;
+        // После загрузки дополнительная модель не имеет собственного Owner. У промежуточного
+        // MutableClone его тоже ещё может не быть, поэтому берём владельца исходной оболочки.
+        var owner = clone.Owner ?? original.Owner;
+        Parts[clone] = parts.Select(part =>
         {
-            Parts[clone] = null; // обратная совместимость со старыми сейвами
-            return;
-        }
-        // После загрузки вложенная карта ещё не привязана к владельцу. Обычный CreateClone
-        // обращается к её Owner и роняет PopulateCombatState перед боем. Клонируем сразу
-        // для владельца итоговой карты — так же игра создаёт обычные боевые копии.
-        Parts[clone] = clone.Owner != null ? second.CreateCloneForPlayer(clone.Owner) : second.CreateClone();
+            // CardScope дополнительной карты восстанавливается через Owner ещё ДО CreateClone:
+            // сам штатный CreateClone обращается к CardScope и падает без него.
+            if (part.Owner == null && owner != null) part.Owner = owner;
+            return owner != null ? part.CreateCloneForPlayer(owner) : part.CreateClone();
+        }).ToList();
     }
 
-    // Объединяем уже полностью отформатированные строки. Патч Description здесь не подходит:
-    // он возвращает LocString без DynamicVars, поэтому {Block} и {Damage} оставались сырым текстом.
+    // Объединяем уже полностью отформатированные строки оригинальных моделей.
     [HarmonyPatch(typeof(CardModel), nameof(CardModel.GetDescriptionForPile),
         typeof(PileType), typeof(Creature))]
     static class CombinedDescription
     {
         static void Postfix(CardModel __instance, ref string __result, PileType pileType, Creature target)
         {
-            var second = Second(__instance);
-            if (second != null) __result += "\n\n" + second.GetDescriptionForPile(pileType, target);
+            if (!Parts.TryGetValue(__instance, out var parts)) return;
+            foreach (var part in parts) __result += "\n\n" + part.GetDescriptionForPile(pileType, target);
         }
     }
 
@@ -186,8 +294,8 @@ public static class MergedCards
     {
         static void Postfix(CardModel __instance, ref string __result)
         {
-            var second = Second(__instance);
-            if (second != null) __result += "\n\n" + second.GetDescriptionForUpgradePreview();
+            if (!Parts.TryGetValue(__instance, out var parts)) return;
+            foreach (var part in parts) __result += "\n\n" + part.GetDescriptionForUpgradePreview();
         }
     }
 
@@ -203,7 +311,6 @@ public static class MergedCards
         static void Postfix(CardModel __instance, CardModel __result) => CloneParts(__instance, __result);
     }
 
-    // Экран подробного просмотра использует MutableClone, а не CreateClone.
     [HarmonyPatch(typeof(AbstractModel), nameof(AbstractModel.MutableClone))]
     static class InspectClone
     {
@@ -211,9 +318,6 @@ public static class MergedCards
         {
             if (__instance is not CardModel first || __result is not CardModel clone) return;
             CloneParts(first, clone);
-            // MutableClone копирует зачарование, но не повторяет его ModifyCard: у «Острой»
-            // значок есть, а прибавка к BaseValue теряется. Копия для просмотра должна точно
-            // повторять уже рассчитанные значения оригинала, без повторного наложения бонусов.
             foreach (var kv in clone.DynamicVars)
                 if (first.DynamicVars.TryGetValue(kv.Key, out var source)) kv.Value.BaseValue = source.BaseValue;
         }
@@ -224,12 +328,12 @@ public static class MergedCards
     {
         static void Postfix(CardModel __instance, SerializableCard __result)
         {
-            if (!Parts.TryGetValue(__instance, out var second)) return;
+            if (!Parts.TryGetValue(__instance, out var parts)) return;
             __result.Props ??= new SavedProperties();
             __result.Props.strings ??= new List<SavedProperties.SavedProperty<string>>();
-            // Строковое поле поддерживается и файловыми сейвами, и сетевой синхронизацией.
-            // Игровой сериализатор сохраняет Id, уровни, зачарования и наши вложенные Props.
-            string data = second == null ? "1" : System.Text.Json.JsonSerializer.Serialize(second.ToSerializable(),
+            // Пустой список сохраняется как старый маркер "1" для обратной совместимости.
+            string data = parts.Count == 0 ? "1" : System.Text.Json.JsonSerializer.Serialize(
+                parts.Select(part => part.ToSerializable()).ToList(),
                 MegaCrit.Sts2.Core.Saves.JsonSerializationUtility.Options);
             __result.Props.strings.Add(new SavedProperties.SavedProperty<string>(SaveKey, data));
         }
@@ -244,36 +348,35 @@ public static class MergedCards
             var embedded = save.Props?.cards?.FirstOrDefault(s => s.name == SaveKey).value;
             if (embedded != null)
             {
-                var second = CardModel.FromSerializable(embedded);
-                Parts[__result] = second;
+                Parts[__result] = DetachFlat(CardModel.FromSerializable(embedded));
                 return;
             }
+
             var data = save.Props?.strings?.FirstOrDefault(s => s.name == SaveKey).value;
-            if (string.IsNullOrEmpty(data)) return;
-            if (data == "1")
+            if (string.IsNullOrEmpty(data) || data == "1")
             {
-                Parts[__result] = null;
+                if (data == "1") Parts[__result] = new List<CardModel>();
                 return;
             }
-            SerializableCard? restored;
+
             try
             {
-                restored = System.Text.Json.JsonSerializer.Deserialize<SerializableCard>(data,
-                    MegaCrit.Sts2.Core.Saves.JsonSerializationUtility.Options);
+                var restored = data.TrimStart().StartsWith("[")
+                    ? System.Text.Json.JsonSerializer.Deserialize<List<SerializableCard>>(data,
+                        MegaCrit.Sts2.Core.Saves.JsonSerializationUtility.Options)
+                    : new List<SerializableCard> { System.Text.Json.JsonSerializer.Deserialize<SerializableCard>(data,
+                        MegaCrit.Sts2.Core.Saves.JsonSerializationUtility.Options)! };
+                Parts[__result] = restored == null ? new List<CardModel>() : restored
+                    .Where(card => card != null)
+                    .SelectMany(card => DetachFlat(CardModel.FromSerializable(card)))
+                    .ToList();
             }
-            catch (System.Exception e)
+            catch (Exception e)
             {
-                Log.Error($"[kolya_mod] не удалось восстановить вторую карту слияния: {e.Message}");
-                Parts[__result] = null;
-                return;
+                // Повреждённые дополнительные данные не должны уничтожать основную карту.
+                Log.Error($"[kolya_mod] не удалось восстановить части слияния: {e.Message}");
+                Parts[__result] = new List<CardModel>();
             }
-            if (restored == null)
-            {
-                Parts[__result] = null;
-                return;
-            }
-            var card = CardModel.FromSerializable(restored);
-            Parts[__result] = card;
         }
     }
 }
