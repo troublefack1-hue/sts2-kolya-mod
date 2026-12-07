@@ -138,7 +138,11 @@ public static class MergedCards
             PlayerChoiceContext choiceContext, Creature target, bool isAutoPlay, ResourceInfo resources)
         {
             if (!Parts.TryGetValue(__instance, out var parts) || parts.Count == 0) return;
-            __result = PlayParts(__result, __instance, parts.ToList(), choiceContext, target, isAutoPlay, resources);
+            // Захватываем бой ДО завершения оболочки. Таланты покидают боевые стопки,
+            // а обычные карты перемещаются в них с разным таймингом у хоста и клиента.
+            var combat = __instance.CombatState ?? __instance.Owner?.Creature.CombatState;
+            __result = PlayParts(__result, __instance, parts.ToList(), combat,
+                choiceContext, target, isAutoPlay, resources);
         }
     }
 
@@ -151,17 +155,17 @@ public static class MergedCards
             foreach (var kv in Parts)
             {
                 if (!kv.Value.Contains(__instance)) continue;
-                __result = kv.Key.CombatState;
+                __result = kv.Key.CombatState ?? __instance.Owner?.Creature.CombatState;
                 return;
             }
         }
     }
 
     static async Task PlayParts(Task firstPlay, CardModel shell, List<CardModel> parts,
-        PlayerChoiceContext choiceContext, Creature target, bool isAutoPlay, ResourceInfo resources)
+        ICombatState? combat, PlayerChoiceContext choiceContext, Creature target,
+        bool isAutoPlay, ResourceInfo resources)
     {
         await firstPlay;
-        var combat = shell.CombatState;
         var owner = shell.Owner;
         if (combat == null || owner == null || CombatManager.Instance.IsOverOrEnding) return;
 

@@ -30,6 +30,18 @@ public static class RestSiteLayout
             description.Position = new Vector2(description.Position.X, moved);
     }
 
+    static void Prefix(NRestSiteRoom __instance)
+    {
+        // Штатный Update удаляет только детей исходного контейнера. Возвращаем сюда
+        // прошлые дополнительные кнопки ДО перестроения, иначе в нижнем ряду остаются
+        // старые дубли с уже несуществующими Option, а IndexOf даёт -1 в кооперативе.
+        var container = AccessTools.Field(typeof(NRestSiteRoom), "_choicesContainer").GetValue(__instance) as Control;
+        var row = container?.GetParent().GetNodeOrNull<HBoxContainer>(RowName);
+        if (row == null) return;
+        foreach (var button in row.GetChildren().OfType<NRestSiteButton>().ToList())
+            button.Reparent(container);
+    }
+
     static void Postfix(NRestSiteRoom __instance)
     {
         var container = AccessTools.Field(typeof(NRestSiteRoom), "_choicesContainer").GetValue(__instance) as Control;
@@ -74,8 +86,8 @@ public static class RestSiteLayout
         static void Prefix(NRestSiteRoom __instance) => MoveDescription(__instance);
     }
 
-    // EnableOptions/DisableOptions в игре обходят только старый контейнер. Без этого
-    // перенесённые кнопки видны, но _isUnclickable не даёт им получать наведение/выбор.
+    // EnableOptions/DisableOptions в игре обходят только старый контейнер. Используем
+    // штатные Enable/Disable и не включаем уже истраченные действия повторно.
     [HarmonyPatch(typeof(NRestSiteRoom), "EnableOptions")]
     public static class EnableExtraOptions
     {
@@ -86,10 +98,21 @@ public static class RestSiteLayout
             if (row == null) return;
             foreach (var button in row.GetChildren().OfType<NRestSiteButton>())
             {
-                AccessTools.Field(typeof(NRestSiteButton), "_isUnclickable").SetValue(button, false);
-                button.MouseFilter = Control.MouseFilterEnum.Stop;
-                button.FocusMode = Control.FocusModeEnum.All;
+                if (button.Option.IsEnabled) button.Enable();
+                else button.Disable();
             }
+        }
+    }
+
+    [HarmonyPatch(typeof(NRestSiteRoom), "DisableOptions")]
+    public static class DisableExtraOptions
+    {
+        static void Postfix(NRestSiteRoom __instance)
+        {
+            var container = AccessTools.Field(typeof(NRestSiteRoom), "_choicesContainer").GetValue(__instance) as Control;
+            var row = container?.GetParent().GetNodeOrNull<HBoxContainer>(RowName);
+            if (row == null) return;
+            foreach (var button in row.GetChildren().OfType<NRestSiteButton>()) button.Disable();
         }
     }
 }
