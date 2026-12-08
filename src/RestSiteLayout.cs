@@ -313,6 +313,18 @@ public static class RestSiteLayout
         LayoutRoot(__instance, buttons.Count);
     }
 
+    [HarmonyPatch(typeof(NRestSiteRoom), "GetButtonForOption")]
+    public static class FindExtraOptionButton
+    {
+        static void Postfix(NRestSiteRoom __instance, RestSiteOption option, ref NRestSiteButton __result)
+        {
+            if (__result != null) return;
+            if (__instance.GetNodeOrNull<Panel>(RootName) is not { } root || ListOf(root) is not { } list) return;
+            __result = list.GetChildren().OfType<NRestSiteButton>()
+                .FirstOrDefault(button => button.Option == option)!;
+        }
+    }
+
     [HarmonyPatch(typeof(NRestSiteRoom), "EnableOptions")]
     public static class EnableExtraOptions
     {
