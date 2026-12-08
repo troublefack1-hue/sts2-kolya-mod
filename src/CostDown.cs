@@ -16,14 +16,12 @@ using MegaCrit.Sts2.Core.Nodes.CommonUi;
 
 namespace KolyaMod;
 
-// «Снизить стоимость» у костра (0.3.45): снизить цену карты на 1, но НЕ ниже 1, ценой
-// 10 здоровья. Одна карта за отдых. Карты со стоимостью X и дешевле 2 не подходят —
-// в окне выбора просто не показываются. Услуга недоступна, если здоровья не больше 10 —
-// герой не должен умереть от услуги (после списания останется минимум 1 ХП).
+// «Снизить стоимость» у костра: снизить цену карты на 1, но НЕ ниже 1.
+// Здоровье за услугу не списывается. Одна карта за отдых. Карты со стоимостью X
+// и дешевле 2 не подходят — в окне выбора просто не показываются.
 public sealed class CostDownRestSiteOption : RestSiteOption
 {
     public const string Id = "KOLYA_COSTDOWN";
-    public const int HpCost = 10;
 
     public override string OptionId => Id;
 
@@ -36,8 +34,7 @@ public sealed class CostDownRestSiteOption : RestSiteOption
     // слитых карт мог остаться равным цене первой половины и не пропускал их в список.
     static bool Fits(CardModel c) => !c.EnergyCost.CostsX && c.EnergyCost.GetResolved() >= 2;
 
-    public override bool IsEnabled =>
-        Owner.Creature.CurrentHp > HpCost && Owner.Deck.Cards.Any(Fits);
+    public override bool IsEnabled => Owner.Deck.Cards.Any(Fits);
 
     public CostDownRestSiteOption(Player owner) : base(owner) { }
 
@@ -53,8 +50,7 @@ public sealed class CostDownRestSiteOption : RestSiteOption
 
         int cost = card.EnergyCost.GetResolved() - 1; // не ниже 1: Fits пропускает только карты от 2
         CustomCardCosts.Set(card, cost);
-        CreatureCmd.SetCurrentHp(Owner.Creature, Owner.Creature.CurrentHp - HpCost);
-        Log.Info($"[kolya_mod] снижение стоимости: {card.Id} → {cost} за {HpCost} ХП (осталось {Owner.Creature.CurrentHp})");
+        Log.Info($"[kolya_mod] снижение стоимости: {card.Id} → {cost}, здоровье не списано ({Owner.Creature.CurrentHp})");
         return true;
     }
 }
@@ -64,7 +60,12 @@ public static class AddCostDownOption
 {
     static void Prefix(Player player, ICollection<RestSiteOption> options)
     {
-        if (!options.OfType<CostDownRestSiteOption>().Any()) options.Add(new CostDownRestSiteOption(player));
+        if (options.OfType<CostDownRestSiteOption>().Any()) return;
+        var option = new CostDownRestSiteOption(player);
+        options.Add(option);
+        var costs = string.Join(", ", player.Deck.Cards.GroupBy(c => c.Id.Entry)
+            .Select(g => $"{g.Key}={g.First().EnergyCost.GetResolved()}"));
+        Log.Info($"[kolya_mod] костёр: снижение стоимости доступно={option.IsEnabled} для {player.NetId}; цены: {costs}");
     }
 }
 

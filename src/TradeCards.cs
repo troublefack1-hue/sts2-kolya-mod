@@ -192,6 +192,8 @@ public static class TradeOffers
 
     public static void Ensure(Player me)
     {
+        if (_me?.NetId != me.NetId)
+            Log.Info($"[kolya_mod] передача: локальный получатель {me.NetId} готов к предложениям");
         _me = me;
         _timer ??= new System.Threading.Timer(_ => Tick(), null, 1500, 500);
     }
@@ -199,6 +201,7 @@ public static class TradeOffers
     internal static void BeginOffer(Player from, Player to, TradeRestSiteOption.CardSnap card)
     {
         _pending[new OfferKey(from.NetId, to.NetId)] = new PendingOffer(from, to, card, DateTime.UtcNow);
+        Log.Info($"[kolya_mod] передача: предложение зарегистрировано {from.NetId} → {to.NetId}, {card.Id}");
     }
 
     public static void CompleteOffer(Player from, Player to)
@@ -222,6 +225,7 @@ public static class TradeOffers
             {
                 if (!_pending.TryRemove(kv.Key, out var pending)) continue;
                 _busy = true;
+                Log.Info($"[kolya_mod] передача: открываю окно согласия у {me.NetId} для {pending.Card.Id}");
                 OnMainThread(() => ShowOffer(pending.From, pending.Card));
                 break;
             }
@@ -322,7 +326,10 @@ public static class AddTradeOption
     static void Prefix(Player player, ICollection<RestSiteOption> options)
     {
         if (player.RunState.Players.Count() < 2) return; // только кооп
-        TradeOffers.Ensure(player);
+        // Hook вызывается для КАЖДОГО участника на каждом ПК. Нельзя перезаписывать
+        // локального получателя чужим Player: иначе окно согласия ждёт не тот NetId.
+        var local = LocalContext.GetMe(player.RunState.Players);
+        if (local != null && local.NetId == player.NetId) TradeOffers.Ensure(player);
         var others = player.RunState.Players.Where(p => p.NetId != player.NetId).ToList();
         if (others.Count == 1)
         {
