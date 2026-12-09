@@ -125,8 +125,11 @@ public static class Mutations
         foreach (var enemy in combat.Enemies.ToList())
         {
             if (MutatedEnemies.Contains(enemy)) continue;
-            // случайный выбор без возврата: одно семейство — одна мутация на врага
+            // Случайный выбор без возврата: одно семейство — одна мутация на врага.
+            // Уникальные боссы не клонируются: их AI и фазы не рассчитаны на вторую
+            // сущность того же типа, поэтому копия может просто не участвовать в ходах.
             var pool = All.ToList();
+            if (bossFight) pool = pool.Where(p => p.Name != "Призыватель").ToList();
             var taken = new HashSet<Fam>();
             for (int i = 0; i < count && pool.Count > 0; i++)
             {
