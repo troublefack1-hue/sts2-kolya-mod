@@ -6,6 +6,7 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Saves.Managers;
 
 namespace KolyaMod;
 
@@ -51,4 +52,12 @@ public static class RestSiteAnimActClamp
         }
         return codes;
     }
+}
+
+// Разблокировка эпох знает только первые три акта. После победы в расширенном
+// забеге не вызываем её: иначе ваниль пишет Unsupported Act / EpochModel was not found.
+[HarmonyPatch(typeof(ProgressSaveManager), "ObtainCharUnlockEpoch")]
+public static class ExtendedActEpochSkip
+{
+    static bool Prefix(int act) => act <= 2;
 }

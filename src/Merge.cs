@@ -198,7 +198,8 @@ public static class MergedCards
             new object[] { combat, partTarget! })!;
         var resultPile = shell.Pile?.Type ?? PileType.Discard;
         Log.Info($"[kolya_mod] часть составной карты: {shell.Id} + {part.Id}; " +
-            $"параметры части: {string.Join(", ", part.DynamicVars.Select(kv => $"{kv.Key}={kv.Value.BaseValue}"))}; " +
+            $"оболочка ур.{shell.CurrentUpgradeLevel}: {string.Join(", ", shell.DynamicVars.Select(kv => $"{kv.Key}={kv.Value.BaseValue}"))}; " +
+            $"часть ур.{part.CurrentUpgradeLevel}: {string.Join(", ", part.DynamicVars.Select(kv => $"{kv.Key}={kv.Value.BaseValue}"))}; " +
             $"цель: {partTarget?.ToString() ?? "авто/нет"}, повторов розыгрыша: {playCount}");
 
         try

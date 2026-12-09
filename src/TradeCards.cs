@@ -159,9 +159,9 @@ public class TradeRestSiteOption : RestSiteOption
     internal static async Task GiveCopyTo(ModelId id, int level, Player to)
     {
         var copy = ModelDb.GetById<CardModel>(id).ToMutable();
-        // Add в колоду требует владельца уже на входе. Назначаем его до улучшений:
-        // тогда CardScope и детерминированные зачарования тоже получают правильный контекст.
-        copy.Owner = to;
+        // Add в колоду требует не только Owner, но и регистрацию модели в RunState.
+        // Штатный AddCard делает и то, и другое до улучшений и добавления в стопку.
+        to.RunState.AddCard(copy, to);
         while (copy.CurrentUpgradeLevel < level && copy.IsUpgradable)
             CardCmd.Upgrade(copy, CardPreviewStyle.None);
         await CardPileCmd.Add(copy, to.Deck, CardPilePosition.Random, null, false);
